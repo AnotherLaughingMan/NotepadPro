@@ -28,30 +28,31 @@ namespace InstallMe.Lite
                 var installPath = ReadInstallPathFromRegistry();
                 if (string.IsNullOrEmpty(installPath) || !Directory.Exists(installPath))
                 {
-                    return 1;
+                    RemoveShortcuts();
+                    RemoveFromStartup();
+                    RemoveTaskbarPins();
+                    CleanupTrayIconSettings();
+                    RemoveAllRegistryEntries();
+                    RemoveRegistryKey();
+                    return 0;
                 }
 
                 // Attempt to stop running processes that might lock files
                 TryKillProcessesUsingPath(installPath);
 
+                RemoveFromStartup();
+                RemoveTaskbarPins();
+                CleanupTrayIconSettings();
+                RemoveShortcuts();
+
                 // Attempt to delete directory with retries
                 if (!TryDeleteDirectoryWithRetries(installPath, 5, TimeSpan.FromSeconds(1)))
                 {
-                    try { MoveToTempAndScheduleDelete(installPath); } catch { }
+                    MoveToTempAndScheduleDelete(installPath);
                 }
 
-                // Remove taskbar pins and target-app registry entries
-                try { RemoveTaskbarPins(); } catch { }
-                try { CleanupTrayIconSettings(); } catch { }
-                try { RemoveAllRegistryEntries(); } catch { }
-
-                // Remove registry key
-                try
-                {
-                    using var key = Registry.CurrentUser.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", true);
-                    if (key != null) key.DeleteSubKeyTree(InstallerProfile.UninstallRegistryKeyName, false);
-                }
-                catch { }
+                RemoveAllRegistryEntries();
+                RemoveRegistryKey();
 
                 return 0;
             }
@@ -63,33 +64,27 @@ namespace InstallMe.Lite
 
         public static void WriteInstallPathToRegistry(string path)
         {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(UninstallRegKey);
-                if (key != null)
-                {
-                    key.SetValue("DisplayName", InstallerProfile.InstallerDisplayName);
-                    key.SetValue("DisplayVersion", InstallerProfile.InstallerVersion);
-                    key.SetValue("Publisher", InstallerProfile.InstallerPublisher);
-                    key.SetValue("InstallLocation", path);
-                    var exe = Path.Combine(path, InstallerProfile.InstallerExeName);
-                    key.SetValue("UninstallString", exe + " /uninstall");
-                    Log("Registry: Set uninstall info (HKCU) at " + UninstallRegKey);
-                }
-            }
-            catch { }
+            var installPath = Path.GetFullPath(path);
+            var exe = Path.Combine(installPath, InstallerProfile.InstallerExeName);
+            using var key = Registry.CurrentUser.CreateSubKey(UninstallRegKey)
+                ?? throw new InvalidOperationException("Could not create the Notepad Pro uninstall registration.");
+
+            key.SetValue("DisplayName", InstallerProfile.AppDisplayName);
+            key.SetValue("DisplayVersion", InstallerProfile.InstallerVersion);
+            key.SetValue("Publisher", InstallerProfile.InstallerPublisher);
+            key.SetValue("InstallLocation", installPath);
+            key.SetValue("DisplayIcon", $"\"{Path.Combine(installPath, InstallerProfile.AppExeName)}\",0");
+            key.SetValue("UninstallString", $"\"{exe}\" /uninstall");
+            key.SetValue("QuietUninstallString", $"\"{exe}\" /uninstall");
+            key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+            Log("Registry: Set uninstall info (HKCU) at " + UninstallRegKey);
         }
 
         private static string? ReadInstallPathFromRegistry()
         {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(UninstallRegKey);
-                if (key == null) return null;
-                var val = key.GetValue("InstallLocation") as string;
-                return val;
-            }
-            catch { return null; }
+            using var key = Registry.CurrentUser.OpenSubKey(UninstallRegKey);
+            return key?.GetValue("InstallLocation") as string;
         }
 
         public static string? GetInstallPath()
@@ -99,12 +94,75 @@ namespace InstallMe.Lite
 
         private static void MoveToTempAndScheduleDelete(string path)
         {
-            var tmp = Path.Combine(Path.GetTempPath(), InstallerProfile.TempUninstallPrefix + Guid.NewGuid().ToString("N"));
-            Directory.Move(path, tmp);
-            // Schedule deletion via a cmd line on next reboot
-            var cmd = $"/C ping 127.0.0.1 -n 2 >nul & rmdir /s /q \"{tmp}\"";
-            var psi = new ProcessStartInfo("cmd.exe", cmd) { CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
-            Process.Start(psi);
+            if (!Directory.Exists(path)) return;
+
+            var deletePath = path;
+            var tempPath = Path.Combine(Path.GetTempPath(), InstallerProfile.TempUninstallPrefix + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.Move(path, tempPath);
+                deletePath = tempPath;
+                Log("Files: Moved locked install folder to " + tempPath);
+            }
+            catch (Exception ex)
+            {
+                Log("Files: Could not move locked install folder; will retry deleting it after uninstall exits: " + ex.Message);
+            }
+
+            try
+            {
+                ScheduleDirectoryDelete(deletePath);
+            }
+            catch
+            {
+                if (!string.Equals(deletePath, path, StringComparison.OrdinalIgnoreCase) && Directory.Exists(deletePath))
+                {
+                    Directory.Move(deletePath, path);
+                }
+
+                throw;
+            }
+        }
+
+        private static void ScheduleDirectoryDelete(string path)
+        {
+            var scriptPath = Path.Combine(Path.GetTempPath(), InstallerProfile.TempUninstallPrefix + Guid.NewGuid().ToString("N") + ".ps1");
+            var escapedPath = Path.GetFullPath(path).Replace("'", "''");
+            var script = $"$target = '{escapedPath}'{Environment.NewLine}" +
+                         "for ($attempt = 0; $attempt -lt 30 -and (Test-Path -LiteralPath $target); $attempt++) {" + Environment.NewLine +
+                         "    try { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop } catch {}" + Environment.NewLine +
+                         "    if (Test-Path -LiteralPath $target) { Start-Sleep -Seconds 2 }" + Environment.NewLine +
+                         "}" + Environment.NewLine +
+                         "try { Remove-Item -LiteralPath $PSCommandPath -Force } catch {}" + Environment.NewLine;
+
+            try
+            {
+                File.WriteAllText(scriptPath, script);
+                var powerShell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+                var startInfo = new ProcessStartInfo(powerShell)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                startInfo.ArgumentList.Add("-NoProfile");
+                startInfo.ArgumentList.Add("-ExecutionPolicy");
+                startInfo.ArgumentList.Add("Bypass");
+                startInfo.ArgumentList.Add("-File");
+                startInfo.ArgumentList.Add(scriptPath);
+
+                if (Process.Start(startInfo) == null)
+                {
+                    throw new InvalidOperationException("Could not start the deferred install-folder cleanup process.");
+                }
+            }
+            catch
+            {
+                try { File.Delete(scriptPath); } catch { }
+                throw;
+            }
+
+            Log("Files: Scheduled retry cleanup for " + path);
         }
 
         private static void TryKillProcessesUsingPath(string path)
@@ -116,14 +174,20 @@ namespace InstallMe.Lite
                 {
                     try
                     {
+                        if (p.Id == Environment.ProcessId) continue;
+
                         var mod = p.MainModule?.FileName;
                         if (string.IsNullOrEmpty(mod)) continue;
-                        if (mod.StartsWith(path, StringComparison.OrdinalIgnoreCase))
+                        var root = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                            + Path.DirectorySeparatorChar;
+                        var processPath = Path.GetFullPath(mod);
+                        if (processPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                         {
                             try { p.Kill(); p.WaitForExit(2000); } catch { }
                         }
                     }
                     catch { }
+                    finally { p.Dispose(); }
                 }
             }
             catch { }
@@ -155,12 +219,9 @@ namespace InstallMe.Lite
 
         public static void RemoveRegistryKey()
         {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", true);
-                if (key != null) key.DeleteSubKeyTree(InstallerProfile.UninstallRegistryKeyName, false);
-            }
-            catch { }
+            using var key = Registry.CurrentUser.OpenSubKey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", true);
+            key?.DeleteSubKeyTree(InstallerProfile.UninstallRegistryKeyName, false);
+            Log("Registry: Removed uninstall registration (HKCU) at " + UninstallRegKey);
         }
 
         public static void RemoveShortcutsNow()
@@ -488,45 +549,5 @@ namespace InstallMe.Lite
             return false;
         }
 
-        /// <summary>
-        /// Forces Windows to refresh the installed apps list (Windows 11)
-        /// </summary>
-        public static void ForceRefreshInstalledApps()
-        {
-            try
-            {
-                // Notify Windows that installed programs have changed
-                // This triggers Windows to refresh various caches
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "cmd.exe",
-                    Arguments = "/c rundll32.exe shell32.dll,Control_RunDLL appwiz.cpl",
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden,
-                    UseShellExecute = false
-                };
-
-                using var proc = Process.Start(psi);
-                proc?.WaitForExit(1000);
-            }
-            catch { }
-
-            // Also try to clear Windows Explorer cache
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "cmd.exe",
-                    Arguments = "/c ie4uinit.exe -ClearIconCache",
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden,
-                    UseShellExecute = false
-                };
-
-                using var proc = Process.Start(psi);
-                proc?.WaitForExit(2000);
-            }
-            catch { }
-        }
     }
 }

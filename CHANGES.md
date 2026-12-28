@@ -8,6 +8,16 @@ For the full technical changelog, see [CHANGELOG.md](CHANGELOG.md).
 ## Unreleased
 
 _No changes yet._
+---
+
+## Version 1.4.1 — December 28, 2026
+
+### Bug Fixes
+
+- Large project folders now load Explorer entries in manageable pages, and saved expansion restoration is bounded to avoid startup hangs.
+- Windows app uninstall now handles paths containing spaces, avoids terminating itself, retries cleanup of locked files, and removes stale Apps-list registrations.
+- The Windows Apps list now receives the Notepad Pro executable icon from the uninstall registration.
+- The release package now includes the Avalonia ColorPicker assembly required during application startup.
 
 ---
 

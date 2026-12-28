@@ -208,9 +208,14 @@ public partial class ExplorerView : UserControl
 
     private async void OnFlatItemClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button button && button.DataContext is ExplorerItem item
-            && ViewModel != null && !item.IsPlaceholder)
+        if (sender is Button button && button.DataContext is ExplorerItem item && ViewModel != null)
         {
+            if (item.IsPlaceholder)
+            {
+                await ViewModel.LoadMoreAsync(item);
+                return;
+            }
+
             if (item.IsFolder)
                 await ViewModel.ToggleItemAsync(item);
             else

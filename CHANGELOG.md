@@ -16,6 +16,7 @@ Complete all items before cutting a new version:
 - [ ] Update docs impacted by the release (README, roadmap, setup notes, shortcuts help).
 - [ ] Move Unreleased entries into a new version section with release date.
 - [ ] Create release artifacts and verify installer/startup behavior on a clean machine.
+- [ ] Verify the installer executable and Windows Apps-list entry display the Notepad Pro app icon.
 
 ---
 
@@ -32,6 +33,14 @@ Complete all items before cutting a new version:
 ### Fixed
 
 - Placeholder for upcoming bug fixes.
+
+## [1.4.1] - 2026-12-28
+
+### Fixed
+
+- Prevented large project folders and restored expanded-folder state from creating unbounded Explorer loads; additional entries load on demand.
+- Fixed Windows app uninstall registration for paths with spaces, self-termination during uninstall, stale entries when files are already missing, and missing Apps-list icons.
+- Included the Avalonia ColorPicker runtime assembly in release packages to prevent startup failure.
 
 ## [1.4.0] - 2026-08-11
 

@@ -302,7 +302,7 @@
                                                    FontFamily="Segoe Fluent Icons" FontSize="10"
                                                    Foreground="{DynamicResource ForegroundInactive}"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" Text="&#xE8A5;" IsVisible="{Binding !IsFolder}"
+                                        <TextBlock Grid.Column="2" Text="&#xE8A5;" IsVisible="{Binding IsFile}"
                                                    FontFamily="Segoe Fluent Icons" FontSize="10"
                                                    Foreground="{DynamicResource ForegroundInactive}"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center" />

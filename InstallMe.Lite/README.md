@@ -5,9 +5,10 @@ InstallMe.Lite is a local GUI installer for Notepad Pro. It installs the publish
 Features
 
 - GUI-based install and uninstall
+- Installer executable uses the Notepad Pro application icon
 - Creates Desktop and Start Menu shortcuts using native Windows shortcuts
-- Registers under Add/Remove Programs (HKCU) with an UninstallString
-- Safer uninstall: attempts to stop running processes, retries deletions, schedules cleanup on reboot if needed
+- Registers under Add/Remove Programs (HKCU) with a quoted uninstall command and app icon
+- Safer uninstall: avoids terminating its own process, removes stale registrations, retries locked-file cleanup, and preserves user data
 
 Usage
 
@@ -26,7 +27,7 @@ dotnet publish -c Release -r win-x64 --self-contained true /p:PublishSingleFile=
 Notes
 
 - This project is intentionally kept local and excluded from git by default during development.
-- The uninstaller schedules deletion on reboot if files are locked and cannot be removed immediately.
+- If locked files cannot be removed immediately, the uninstaller retries cleanup after its process exits.
 
 Portability / Retargeting
 

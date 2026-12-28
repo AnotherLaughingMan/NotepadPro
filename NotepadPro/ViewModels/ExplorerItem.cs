@@ -28,6 +28,14 @@ public sealed class ExplorerItem : ReactiveObject
         };
     }
 
+    public static ExplorerItem CreateLoadMorePlaceholder(string folderPath, int depth)
+    {
+        return new ExplorerItem("Load more...", folderPath, isFolder: false, isPlaceholder: true, depth: depth)
+        {
+            AreChildrenLoaded = true
+        };
+    }
+
     public string Name { get; }
 
     public string FullPath { get; }
@@ -35,6 +43,8 @@ public sealed class ExplorerItem : ReactiveObject
     public bool IsFolder { get; }
 
     public bool IsPlaceholder { get; }
+
+    public bool IsFile => !IsFolder && !IsPlaceholder;
 
     public int Depth { get; }
 

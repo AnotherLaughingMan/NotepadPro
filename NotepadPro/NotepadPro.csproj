@@ -6,13 +6,14 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\notepad_pro.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <UseWindowsForms>true</UseWindowsForms><!-- Auto-version using assembly build/revision numbers; bump major/minor here -->
+    <UseWindowsForms>true</UseWindowsForms><!-- Update BaseMajorMinor and PatchVersion for releases -->
     <BaseMajorMinor Condition="&apos;$(BaseMajorMinor)&apos; == &apos;&apos;">1.4</BaseMajorMinor>
+    <PatchVersion Condition="&apos;$(PatchVersion)&apos; == &apos;&apos;">1</PatchVersion>
     <Deterministic>false</Deterministic>
-    <Version>$(BaseMajorMinor).0</Version>
-    <AssemblyVersion>$(BaseMajorMinor).*</AssemblyVersion>
-    <FileVersion>$(BaseMajorMinor).0.0</FileVersion>
-    <InformationalVersion>$(BaseMajorMinor).0-$(Configuration)</InformationalVersion>
+    <Version>$(BaseMajorMinor).$(PatchVersion)</Version>
+    <AssemblyVersion>$(BaseMajorMinor).$(PatchVersion).0</AssemblyVersion>
+    <FileVersion>$(BaseMajorMinor).$(PatchVersion).0</FileVersion>
+    <InformationalVersion>$(BaseMajorMinor).$(PatchVersion)-$(Configuration)</InformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <Folder Include="Models\"/>
@@ -20,6 +21,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.11"/>
+    <PackageReference Include="Avalonia.Controls.ColorPicker" Version="11.3.11"/>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.11"/>
     <PackageReference Include="Avalonia.ReactiveUI" Version="11.3.9"/>
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.11"/>

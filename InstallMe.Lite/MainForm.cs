@@ -357,7 +357,7 @@ namespace InstallMe.Lite
 
                 // Write uninstall registration in HKCU so Add/Remove Programs can display it
                 AppendLog("Writing uninstall registration...");
-                try { Uninstaller.WriteInstallPathToRegistry(dst); } catch { }
+                Uninstaller.WriteInstallPathToRegistry(dst);
 
                 _lblStatus.Text = "Status: Install complete.";
                 AppendLog("Install complete.");
@@ -404,12 +404,13 @@ namespace InstallMe.Lite
                 }
 
                 var dst = _txtTarget.Text.Trim();
-                if (string.IsNullOrEmpty(dst) || !Directory.Exists(dst))
+                if (string.IsNullOrWhiteSpace(dst))
                 {
                     MessageBox.Show("Please select a valid install folder.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
 
+                var installExists = Directory.Exists(dst);
                 AppendLog("Uninstall requested.");
 
                 var result = MessageBox.Show(
@@ -431,10 +432,17 @@ namespace InstallMe.Lite
                 using var form = new UninstallForm();
                 form.Show();
 
-                form.SetStatus("Stopping running processes...", 10);
-                Application.DoEvents();
-                Uninstaller.StopProcesses(dst);
-                AppendLog("Stopped running processes.");
+                if (installExists)
+                {
+                    form.SetStatus("Stopping running processes...", 10);
+                    Application.DoEvents();
+                    Uninstaller.StopProcesses(dst);
+                    AppendLog("Stopped running processes.");
+                }
+                else
+                {
+                    AppendLog("Install folder is already missing; removing the stale Windows uninstall registration.");
+                }
 
                 form.SetStatus("Removing from Windows Startup...", 20);
                 Application.DoEvents();
@@ -460,10 +468,10 @@ namespace InstallMe.Lite
                 Application.DoEvents();
                 if (!Uninstaller.DeleteDirectoryWithRetries(dst, 6, TimeSpan.FromSeconds(1)))
                 {
-                    form.SetStatus("Failed to remove files; scheduling cleanup on reboot.", 70);
+                    form.SetStatus("Files are locked; scheduling cleanup after uninstall exits.", 70);
                     Application.DoEvents();
                     Uninstaller.ScheduleDelete(dst);
-                    AppendLog("Scheduled file removal on reboot.");
+                    AppendLog("Scheduled retry cleanup for the installation folder.");
                 }
                 else
                 {
@@ -472,20 +480,14 @@ namespace InstallMe.Lite
                     AppendLog("Files removed.");
                 }
 
-                form.SetStatus("Cleaning Windows Apps registry...", 80);
-                Application.DoEvents();
-                Uninstaller.RemoveRegistryKey();
-                AppendLog("Removed Windows Apps registry entries.");
-
-                form.SetStatus("Removing registry entries...", 88);
+                form.SetStatus("Removing app registry entries...", 80);
                 Application.DoEvents();
                 Uninstaller.CleanupRegistryHiveEntries();
-                AppendLog("Removed registry entries.");
+                Uninstaller.RemoveRegistryKey();
+                AppendLog("Removed Windows Apps uninstall registration.");
 
-                form.SetStatus("Refreshing Windows Apps list...", 95);
+                form.SetStatus("Finalizing uninstall...", 95);
                 Application.DoEvents();
-                Uninstaller.ForceRefreshInstalledApps();
-                AppendLog("Requested Windows Apps list refresh.");
 
                 form.SetStatus("Uninstall complete.", 100);
                 Application.DoEvents();
@@ -493,7 +495,7 @@ namespace InstallMe.Lite
                 System.Threading.Thread.Sleep(800);
                 form.Close();
 
-                MessageBox.Show(InstallerProfile.AppDisplayName + " has been successfully uninstalled.\n\nYour user data remains in " + InstallerProfile.AppDataHintPath + " if you wish to reinstall later.\n\nNote: Windows may take a few moments to update the installed apps list.", "Uninstall Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(InstallerProfile.AppDisplayName + " has been uninstalled.\n\nYour user data remains in " + InstallerProfile.AppDataHintPath + " if you wish to reinstall later. Windows Settings may need to be refreshed to update its app list.", "Uninstall Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {

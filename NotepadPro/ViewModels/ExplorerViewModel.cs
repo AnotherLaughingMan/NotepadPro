@@ -13,6 +13,8 @@ namespace NotepadPro.ViewModels;
 
 public sealed class ExplorerViewModel : ViewModelBase
 {
+    private const int MaxItemsPerFolderPage = 200;
+    private const int MaxExpandedFoldersPerRestore = 32;
     private const string DefaultExplorerTitle = "Explorer";
     private const string DefaultRootHint = "Open a folder to browse files.";
     private string _rootPath = "Open a folder to browse files.";
@@ -28,6 +30,7 @@ public sealed class ExplorerViewModel : ViewModelBase
     private bool _isRecentEditorsVisible = true;
     private bool _isFilesVisible = true;
     private readonly HashSet<string> _expandedFolderPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _loadedChildOffsets = new(StringComparer.OrdinalIgnoreCase);
 
     public event EventHandler? ExpandedFolderPathsChanged;
 
@@ -420,26 +423,89 @@ public sealed class ExplorerViewModel : ViewModelBase
         if (item.IsExpanded)
             CollapseItem(item);
         else
-            await ExpandItemAsync(item);
+        {
+            var budget = new ExpansionBudget(MaxExpandedFoldersPerRestore);
+            await ExpandItemAsync(item, budget);
+            if (budget.HasChanges)
+            {
+                ExpandedFolderPathsChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
     }
 
-    private async Task ExpandItemAsync(ExplorerItem item)
+    public async Task LoadMoreAsync(ExplorerItem placeholder)
     {
-        if (!item.IsFolder || item.IsPlaceholder || item.IsExpanded) return;
+        if (!placeholder.IsPlaceholder || string.IsNullOrWhiteSpace(placeholder.FullPath)) return;
+
+        var placeholderIndex = Items.IndexOf(placeholder);
+        var parent = Items.FirstOrDefault(item => item.IsFolder
+            && item.IsExpanded
+            && string.Equals(item.FullPath, placeholder.FullPath, StringComparison.OrdinalIgnoreCase));
+        if (placeholderIndex < 0 || parent == null) return;
+
+        var offset = _loadedChildOffsets.GetValueOrDefault(parent.FullPath);
+        var page = await Task.Run(() => EnumerateChildrenPage(
+            parent.FullPath,
+            parent.Depth,
+            offset,
+            CancellationToken.None));
+
+        placeholderIndex = Items.IndexOf(placeholder);
+        if (placeholderIndex < 0 || !parent.IsExpanded) return;
+
+        Items.RemoveAt(placeholderIndex);
+        foreach (var child in page.Items)
+        {
+            Items.Insert(placeholderIndex++, child);
+        }
+
+        _loadedChildOffsets[parent.FullPath] = page.NextOffset;
+        if (page.HasMore)
+        {
+            Items.Insert(placeholderIndex, ExplorerItem.CreateLoadMorePlaceholder(parent.FullPath, parent.Depth + 1));
+        }
+
+        var budget = new ExpansionBudget(MaxExpandedFoldersPerRestore);
+        foreach (var child in page.Items.Where(item => item.IsFolder && ShouldBeExpanded(item)))
+        {
+            await ExpandItemAsync(child, budget);
+        }
+
+        if (budget.HasChanges)
+        {
+            ExpandedFolderPathsChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private async Task ExpandItemAsync(ExplorerItem item, ExpansionBudget budget)
+    {
+        if (!item.IsFolder || item.IsPlaceholder || item.IsExpanded || budget.Remaining <= 0) return;
 
         var index = Items.IndexOf(item);
         if (index < 0) return;
+        budget.Remaining--;
 
-        var children = await Task.Run(() => EnumerateChildren(item.FullPath, item.Depth, CancellationToken.None));
+        var offset = _loadedChildOffsets.GetValueOrDefault(item.FullPath);
+        var page = await Task.Run(() => EnumerateChildrenPage(
+            item.FullPath,
+            item.Depth,
+            offset,
+            CancellationToken.None));
 
         // Re-check after the await in case the list was rebuilt (Refresh/CollapseAll)
         index = Items.IndexOf(item);
         if (index < 0 || item.IsExpanded) return;
 
         var insertAt = index + 1;
-        foreach (var child in children)
+        foreach (var child in page.Items)
         {
             Items.Insert(insertAt++, child);
+        }
+
+        _loadedChildOffsets[item.FullPath] = page.NextOffset;
+        if (page.HasMore)
+        {
+            Items.Insert(insertAt, ExplorerItem.CreateLoadMorePlaceholder(item.FullPath, item.Depth + 1));
         }
 
         item.IsExpanded = true;
@@ -447,13 +513,13 @@ public sealed class ExplorerViewModel : ViewModelBase
         var normalized = NormalizeFolderPath(item.FullPath);
         if (!string.IsNullOrWhiteSpace(normalized) && _expandedFolderPaths.Add(normalized))
         {
-            ExpandedFolderPathsChanged?.Invoke(this, EventArgs.Empty);
+            budget.HasChanges = true;
         }
 
         // Recursively expand children that were previously expanded
-        foreach (var child in children.Where(c => c.IsFolder && ShouldBeExpanded(c)))
+        foreach (var child in page.Items.Where(c => c.IsFolder && ShouldBeExpanded(c)))
         {
-            await ExpandItemAsync(child);
+            await ExpandItemAsync(child, budget);
         }
     }
 
@@ -470,6 +536,7 @@ public sealed class ExplorerViewModel : ViewModelBase
         }
 
         item.IsExpanded = false;
+        _loadedChildOffsets.Remove(item.FullPath);
 
         var normalized = NormalizeFolderPath(item.FullPath);
         if (!string.IsNullOrWhiteSpace(normalized) && _expandedFolderPaths.Remove(normalized))
@@ -486,6 +553,7 @@ public sealed class ExplorerViewModel : ViewModelBase
 
     private void RebuildItemsForFolder(string path)
     {
+        _loadedChildOffsets.Clear();
         Items.Clear();
         Items.Add(CreateFlatItem(path, depth: 0));
         _ = RestoreExpandedBranchesAsync();
@@ -493,6 +561,7 @@ public sealed class ExplorerViewModel : ViewModelBase
 
     private void RebuildItemsForWorkspace(ObservableCollection<string> folders)
     {
+        _loadedChildOffsets.Clear();
         Items.Clear();
         foreach (var folder in folders.Where(Directory.Exists))
         {
@@ -504,9 +573,16 @@ public sealed class ExplorerViewModel : ViewModelBase
 
     private async Task RestoreExpandedBranchesAsync()
     {
+        var budget = new ExpansionBudget(MaxExpandedFoldersPerRestore);
         foreach (var root in Items.Where(i => i.IsFolder && ShouldBeExpanded(i)).ToList())
         {
-            await ExpandItemAsync(root);
+            await ExpandItemAsync(root, budget);
+            if (budget.Remaining <= 0) break;
+        }
+
+        if (budget.HasChanges)
+        {
+            ExpandedFolderPathsChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -564,28 +640,40 @@ public sealed class ExplorerViewModel : ViewModelBase
         }
     }
 
-    private List<ExplorerItem> EnumerateChildren(string folderPath, int parentDepth, CancellationToken cancellationToken)
+    private (List<ExplorerItem> Items, int NextOffset, bool HasMore) EnumerateChildrenPage(
+        string folderPath,
+        int parentDepth,
+        int offset,
+        CancellationToken cancellationToken)
     {
         var children = new List<ExplorerItem>();
+        var nextOffset = offset;
+        var hasMore = false;
 
         try
         {
-            foreach (var directory in Directory.EnumerateDirectories(folderPath).OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+            foreach (var entry in Directory.EnumerateFileSystemEntries(folderPath).Skip(offset))
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (IsReparsePoint(directory))
+                if (children.Count == MaxItemsPerFolderPage)
                 {
-                    continue;
+                    hasMore = true;
+                    break;
                 }
 
-                children.Add(CreateFlatItem(directory, depth: parentDepth + 1));
-            }
-
-            foreach (var file in Directory.EnumerateFiles(folderPath).OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                children.Add(new ExplorerItem(Path.GetFileName(file), file, isFolder: false, depth: parentDepth + 1));
+                nextOffset++;
+                if (Directory.Exists(entry))
+                {
+                    if (!IsReparsePoint(entry))
+                    {
+                        children.Add(CreateFlatItem(entry, depth: parentDepth + 1));
+                    }
+                }
+                else
+                {
+                    children.Add(new ExplorerItem(Path.GetFileName(entry), entry, isFolder: false, depth: parentDepth + 1));
+                }
             }
         }
         catch (UnauthorizedAccessException)
@@ -595,7 +683,14 @@ public sealed class ExplorerViewModel : ViewModelBase
         {
         }
 
-        return children;
+        return (children, nextOffset, hasMore);
+    }
+
+    private sealed class ExpansionBudget(int remaining)
+    {
+        public int Remaining { get; set; } = remaining;
+
+        public bool HasChanges { get; set; }
     }
 
     private static List<string> ParseWorkspaceFolders(string workspaceFilePath)
